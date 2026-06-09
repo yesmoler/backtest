@@ -533,23 +533,29 @@ def fetch_asset_data(
 # 永久投资组合数据
 # ============================================================================
 
+# 默认资产池：名称 → ETF 代码
+DEFAULT_PORTFOLIO_ASSETS: dict[str, str] = {
+    "Stock": "510880",   # 红利 ETF（备选：510300 沪深300 ETF）
+    "Bond":  "511260",   # 十年国债 ETF
+    "Gold":  "518880",   # 黄金 ETF
+    "Cash":  "511880",   # 银华日利货币 ETF（备选：511010 短债 ETF）
+}
+
+
 def fetch_permanent_portfolio_data(
     start_date: str = "2018-01-01",
     end_date: Optional[str] = None,
-    stock_code: str = "510880",
-    bond_code: str = "511260",
-    gold_code: str = "518880",
-    cash_code: str = "511880",
+    assets: Optional[dict[str, str]] = None,
     force_refresh: bool = False,
 ) -> pd.DataFrame:
     """
-    获取中国版永久投资组合（All-Weather Portfolio）四大类资产的历史日线数据。
+    获取永久投资组合（All-Weather Portfolio）各类资产的历史日线数据。
 
-    四类资产及默认 ETF：
-        - 股票 (Stock)  : 红利 ETF (510880)，备选 沪深300 ETF (510300)
-        - 债券 (Bond)   : 十年国债 ETF (511260)
-        - 黄金 (Gold)   : 黄金 ETF (518880)
-        - 现金 (Cash)   : 银华日利货币 ETF (511880)，备选 短债 ETF (511010)
+    默认四类资产：
+        - Stock (股票) : 红利 ETF (510880)
+        - Bond  (债券) : 十年国债 ETF (511260)
+        - Gold  (黄金) : 黄金 ETF (518880)
+        - Cash  (现金) : 银华日利货币 ETF (511880)
 
     Parameters
     ----------
@@ -557,37 +563,30 @@ def fetch_permanent_portfolio_data(
         起始日期，默认 "2018-01-01"。
     end_date : str, optional
         结束日期，默认今天。
-    stock_code : str
-        股票资产 ETF 代码，默认 "510880"（红利 ETF）。
-    bond_code : str
-        债券资产 ETF 代码，默认 "511260"（十年国债 ETF）。
-    gold_code : str
-        黄金资产 ETF 代码，默认 "518880"（黄金 ETF）。
-    cash_code : str
-        现金资产 ETF 代码，默认 "511880"（银华日利）。
+    assets : dict[str, str], optional
+        资产名称 → ETF 代码 的映射，例如 ``{"Bond": "511260", "Cash": "511880"}``。
+        不传则使用默认四类资产 ``DEFAULT_PORTFOLIO_ASSETS``。
     force_refresh : bool
         强制重新下载，忽略本地缓存。
 
     Returns
     -------
     pd.DataFrame
-        列名 ['Stock', 'Bond', 'Gold', 'Cash']，日期索引，缺失值已前向填充。
+        列名为 assets 的 key，日期索引，缺失值已前向填充。
 
     Raises
     ------
     RuntimeError
-        全部四类资产均获取失败时抛出。
+        全部资产均获取失败时抛出。
     """
     if end_date is None:
         end_date = datetime.now().strftime("%Y-%m-%d")
 
-    # 资产映射：列名 → ETF 代码
-    assets = {
-        "Stock": stock_code,
-        "Bond":  bond_code,
-        "Gold":  gold_code,
-        "Cash":  cash_code,
-    }
+    if assets is None:
+        assets = DEFAULT_PORTFOLIO_ASSETS.copy()
+
+    if not assets:
+        raise ValueError("assets 字典不能为空，至少需要一种资产")
 
     pieces = {}
     failed = []
@@ -629,8 +628,9 @@ def fetch_permanent_portfolio_data(
     # 前向填充：处理各 ETF 上市日期不同导致的缺失值
     portfolio = portfolio.ffill()
 
-    # 删除初期仍为 NaN 的行（至少有一种资产有数据）
-    portfolio = portfolio.dropna(how="all")
+    # 删除任一资产为 NaN 的行（确保回测时 bt 不会遇到 NaN 价格）
+    # 注意：这意味着回测起始日 = 四只 ETF 中最晚上市的日期（如 511260 约 2017 年）
+    portfolio = portfolio.dropna()
 
     logger.info(
         f"✓ 永久投资组合构建完成: {portfolio.shape[1]} 类资产, "

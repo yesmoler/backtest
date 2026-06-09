@@ -10,6 +10,18 @@ import numpy as np
 import pandas as pd
 import bt
 
+import builtins
+
+
+def view(df):
+    """调试专用的偷懒神器：一键看 DataFrame"""
+    import dtale
+
+    dtale.show(df).open_browser()
+
+
+# 核心魔法：把它注入到 Python 的全局内置变量里
+builtins.view = view
 
 # ============================================================================
 # 数据预处理
@@ -404,9 +416,13 @@ def calculate_dynamic_weights(
             if positive:
                 w = 1.0 / len(positive)
                 weights = {a: (w if a in positive else 0.0) for a in assets}
-            else:
-                # 全部负收益 → 100% 现金
+            elif "Cash" in assets:
+                # 全部负收益 & 有现金 → 100% 现金避险
                 weights = {a: 1.0 if a == "Cash" else 0.0 for a in assets}
+            else:
+                # 全部负收益 & 无现金 → 等权持有（无法规避风险）
+                w = 1.0 / len(assets)
+                weights = {a: w for a in assets}
 
         # 填充当月所有交易日
         for d in month_dates:
@@ -457,9 +473,11 @@ def run_dynamic_permanent_portfolio(
         ],
     )
 
-    # ---- 静态 25% 均分基准 ----
+    # ---- 静态均分基准 (1/N) ----
+    n_static = len(price_df.columns)
+    static_name = f"Static-1/{n_static}"
     static_strategy = bt.Strategy(
-        name="Static-25%",
+        name=static_name,
         algos=[
             bt.algos.RunMonthly(run_on_first_date=True),
             bt.algos.SelectAll(),
@@ -486,7 +504,7 @@ def run_dynamic_permanent_portfolio(
 
     # ---- 提取净值曲线 ----
     dyn_equity = result.prices["Dynamic-Momentum"].dropna()
-    static_equity = result.prices["Static-25%"].dropna()
+    static_equity = result.prices[static_name].dropna()
 
     # ---- 计算指标 ----
     dyn_metrics = _compute_metrics(dyn_equity)
@@ -494,7 +512,7 @@ def run_dynamic_permanent_portfolio(
 
     # ---- 构建对比表 ----
     comparison = pd.DataFrame({
-        "策略": ["动态动量 (120日)", "静态均分 (25%)"],
+        "策略": ["动态动量", f"静态均分 (1/{n_static})"],
         "年化收益率": [dyn_metrics["annual_return"], static_metrics["annual_return"]],
         "最大回撤": [dyn_metrics["max_drawdown"], static_metrics["max_drawdown"]],
         "夏普比率": [dyn_metrics["sharpe_ratio"], static_metrics["sharpe_ratio"]],

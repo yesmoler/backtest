@@ -18,6 +18,7 @@ from data_fetcher import (
     fetch_fund_data,
     fetch_asset_data,
     fetch_permanent_portfolio_data,
+    DEFAULT_PORTFOLIO_ASSETS,
     list_cache,
 )
 from backtest_engine import (
@@ -40,6 +41,17 @@ st.set_page_config(
 
 # 隐藏 logging 输出到 Streamlit
 logging.getLogger().setLevel(logging.WARNING)
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 资产元数据（标签、emoji）
+# ═════════════════════════════════════════════════════════════════════════════
+
+ASSET_META: dict[str, dict[str, str]] = {
+    "Stock": {"label": "股票 (Stock)", "emoji": "📈", "cn": "股票"},
+    "Bond":  {"label": "债券 (Bond)",  "emoji": "📋", "cn": "债券"},
+    "Gold":  {"label": "黄金 (Gold)",  "emoji": "🥇", "cn": "黄金"},
+    "Cash":  {"label": "现金 (Cash)",  "emoji": "💵", "cn": "现金"},
+}
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 缓存数据加载（避免重复请求 AKShare）
@@ -116,16 +128,22 @@ def _load_benchmark(start_date: str, end_date: str) -> pd.Series | None:
 def _load_permanent_portfolio(
     start_date: str,
     end_date: str,
+    asset_keys: tuple[str, ...],
+    asset_codes: tuple[str, ...],
     force_refresh: bool = False,
 ) -> pd.DataFrame | None:
     """
-    加载永久投资组合四类资产数据。
+    加载永久投资组合数据（支持自定义资产选择）。
     失败时返回 None。
+
+    使用 tuple 参数确保 Streamlit 缓存 key 可哈希。
     """
+    assets = dict(zip(asset_keys, asset_codes))
     try:
         return fetch_permanent_portfolio_data(
             start_date=start_date,
             end_date=end_date,
+            assets=assets,
             force_refresh=force_refresh,
         )
     except Exception as e:
@@ -248,13 +266,32 @@ with st.sidebar:
     # 模式 B：永久投资组合
     # ═══════════════════════════════════════════════════════════════
     else:
-        # 资产配置说明
-        st.caption(
-            "**四类资产：** Stock(510880 红利ETF) · "
-            "Bond(511260 十年国债ETF) · "
-            "Gold(518880 黄金ETF) · "
-            "Cash(511880 银华日利)"
+        # ── 资产类别选择 ──
+        all_asset_keys = list(DEFAULT_PORTFOLIO_ASSETS.keys())
+        selected_keys = st.multiselect(
+            "选择资产类别",
+            options=all_asset_keys,
+            default=all_asset_keys,
+            format_func=lambda k: f"{ASSET_META.get(k, {}).get('emoji', '•')} {ASSET_META.get(k, {}).get('label', k)}",
+            help="勾选要纳入投资组合的资产类别，至少选择一种",
         )
+
+        if not selected_keys:
+            st.warning("请至少选择一种资产类别")
+            selected_keys = all_asset_keys[:1]  # fallback
+
+        # ── ETF 代码自定义 ──
+        with st.expander("🔧 自定义 ETF 代码", expanded=False):
+            custom_codes: dict[str, str] = {}
+            for key in selected_keys:
+                default_code = DEFAULT_PORTFOLIO_ASSETS.get(key, "")
+                code = st.text_input(
+                    f"{ASSET_META.get(key, {}).get('label', key)} 代码",
+                    value=default_code,
+                    key=f"pp_code_{key}",
+                    help=f"默认: {default_code}",
+                )
+                custom_codes[key] = code.strip() or default_code
 
         st.markdown("---")
 
@@ -317,11 +354,13 @@ with st.sidebar:
 
         # 策略说明
         st.markdown("---")
+        n_selected = len(selected_keys)
         st.caption(
             f"📌 **动态动量 ({lookback}日)：** 每月末计算各资产过去 "
             f"{lookback} 日收益率，正值等权、负值归零、全负则全仓现金"
+            + ("（无现金资产时等权持有）" if "Cash" not in selected_keys else "")
         )
-        st.caption("📌 **静态均分 (25%)：** 四类资产每月初各 25% 等权再平衡（对照组）")
+        st.caption(f"📌 **静态均分 (1/{n_selected})：** {n_selected} 类资产每月初各 {100/n_selected:.0f}% 等权再平衡（对照组）")
 
     # ── 缓存信息（两种模式共用）──
     st.markdown("---")
@@ -530,16 +569,25 @@ if run_btn:
             st.stop()
 
         # ── 1. 加载永久投资组合数据 ────────────────────────────────────
-        with st.spinner("正在加载四大类资产数据..."):
+        with st.spinner(f"正在加载 {len(selected_keys)} 类资产数据..."):
             if force_refresh:
                 _load_permanent_portfolio.clear()
-            portfolio = _load_permanent_portfolio(start_str, end_str, force_refresh=force_refresh)
+            asset_keys_tuple = tuple(custom_codes.keys())
+            asset_codes_tuple = tuple(custom_codes.values())
+            portfolio = _load_permanent_portfolio(
+                start_str, end_str,
+                asset_keys=asset_keys_tuple,
+                asset_codes=asset_codes_tuple,
+                force_refresh=force_refresh,
+            )
 
         if portfolio is None or portfolio.empty:
             st.error("永久投资组合数据加载失败，请检查网络或稍后重试")
             st.stop()
 
         asset_names = list(portfolio.columns)
+        n_assets = len(asset_names)
+        static_label = f"静态均分 (1/{n_assets})"
         st.success(
             f"成功加载 {len(asset_names)} 类资产 ({', '.join(asset_names)}) | "
             f"{portfolio.shape[0]} 个交易日 | "
@@ -596,7 +644,7 @@ if run_btn:
                 st.metric("总收益率", _fmt_pct(dyn_metrics["total_return"]))
 
         with col_static:
-            st.markdown("#### 🔵 静态均分 (25%)")
+            st.markdown(f"#### 🔵 {static_label}")
             metric_cols_inner = st.columns(2)
             with metric_cols_inner[0]:
                 st.metric("年化收益率", _fmt_pct(static_metrics["annual_return"]))
@@ -658,7 +706,7 @@ if run_btn:
         # 归一化
         equity_chart = pd.DataFrame({
             "动态动量": dyn_equity / dyn_equity.iloc[0],
-            "静态均分 (25%)": static_equity / static_equity.iloc[0],
+            static_label: static_equity / static_equity.iloc[0],
         })
 
         st.line_chart(
@@ -671,33 +719,34 @@ if run_btn:
         with col_l1:
             st.caption(f"🔴 动态动量 ({lookback}日) — 根据动量信号每月调仓")
         with col_l2:
-            st.caption("🔵 静态均分 (25%) — 每月初等权再平衡（对照组）")
+            st.caption(f"🔵 {static_label} — 每月初等权再平衡（对照组）")
 
         # ═══════════════════════════════════════════════════════════════
         # 4c. 动态权重堆叠面积图
         # ═══════════════════════════════════════════════════════════════
         st.markdown("---")
         st.subheader("🎨 动态权重变化（堆叠面积图）")
-        st.caption(
-            f"展示每个月各类资产的仓位占比如何随动量信号变化。"
-            f"绿色 = Stock · 蓝色 = Bond · 金色 = Gold · 灰色 = Cash"
-        )
 
-        # 为 area_chart 准备数据：每列是一种资产，值是权重
+        # 动态生成图例说明
+        legend_parts = []
+        for a in asset_names:
+            meta = ASSET_META.get(a, {})
+            cn = meta.get("cn", a)
+            legend_parts.append(f"{cn} = {a}")
+        st.caption("展示每个月各类资产的仓位占比如何随动量信号变化。" + " · ".join(legend_parts))
+
         # 重采样到月度以让图表更清晰（取每月第一个交易日的权重）
         monthly_weights = weights_df.resample("MS").first().dropna()
 
-        # 重命名列为中文标签，并指定堆叠颜色
-        weight_chart = monthly_weights.rename(columns={
-            "Stock": "股票 (Stock)",
-            "Bond": "债券 (Bond)",
-            "Gold": "黄金 (Gold)",
-            "Cash": "现金 (Cash)",
-        })
+        # 动态重命名列为中文标签
+        rename_map = {}
+        for a in asset_names:
+            meta = ASSET_META.get(a, {})
+            rename_map[a] = f"{meta.get('cn', a)} ({a})"
+        weight_chart = monthly_weights.rename(columns=rename_map)
 
-        # 将列顺序调整为 Stock, Bond, Gold, Cash
-        ordered_cols = ["股票 (Stock)", "债券 (Bond)", "黄金 (Gold)", "现金 (Cash)"]
-        weight_chart = weight_chart[ordered_cols]
+        # 按资产名排序（保持一致性）
+        weight_chart = weight_chart[list(rename_map.values())]
 
         st.area_chart(
             weight_chart,
@@ -753,7 +802,7 @@ if run_btn:
                 )
 
             with tab3:
-                st.caption("四大类资产原始收盘价")
+                st.caption(f"{len(asset_names)} 类资产原始收盘价")
                 st.dataframe(
                     portfolio.head(100),
                     use_container_width=True,
@@ -818,11 +867,11 @@ else:
         col_welcome, col_preview = st.columns([1, 1])
 
         with col_welcome:
-            st.markdown(f"""
+            st.markdown("""
             ### 👋 永久投资组合 — 动态动量策略
 
-            基于 **中国版 All-Weather Portfolio**（四类资产 ETF），
-            使用 **动量信号** 动态调仓，与 **静态 25% 均分** 对照。
+            基于 **中国版 All-Weather Portfolio**，自由选择资产类别，
+            使用 **动量信号** 动态调仓，与 **静态均分** 对照。
 
             ---
 
@@ -832,20 +881,22 @@ else:
             1. 每月末，计算各资产过去 N 个交易日收益率
             2. 正收益资产 → 下月等权分配
             3. 负收益资产 → 下月空仓（权重 = 0%）
-            4. 全部负收益 → 100% 持有现金
+            4. 全部负收益 → 全仓现金（无现金时等权持有）
 
-            **静态均分 (Static 25%):**
-            - 四类资产每月初各 25% 等权再平衡
+            **静态均分 (Static 1/N):**
+            - N 类资产每月初各 1/N 等权再平衡
 
             ---
 
-            #### 🎯 四类资产
+            #### 🎯 可选资产
             | 类别 | ETF | 代码 |
             |------|-----|------|
             | 股票 | 红利 ETF | 510880 |
             | 债券 | 十年国债 ETF | 511260 |
             | 黄金 | 黄金 ETF | 518880 |
             | 现金 | 银华日利 | 511880 |
+
+            > 可在侧边栏自由勾选，也可替换为其他 ETF 代码。
 
             ---
 
