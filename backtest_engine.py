@@ -438,30 +438,36 @@ def run_dynamic_permanent_portfolio(
     price_df: pd.DataFrame,
     weights_df: pd.DataFrame,
     initial_capital: float = 100_000.0,
+    static_weights: Optional[dict[str, float]] = None,
 ) -> dict:
     """
-    运行动态动量永久投资组合回测，与静态 25% 均分基准对比。
+    运行动态动量永久投资组合回测，与静态固定比例基准对比。
 
     Parameters
     ----------
     price_df : pd.DataFrame
-        资产价格 DataFrame，日期索引。
+        资产价格 DataFrame，日期索引，列名为资产名称。
     weights_df : pd.DataFrame
         由 ``calculate_dynamic_weights()`` 产出的动态权重表。
     initial_capital : float
         初始资金，默认 100,000 元。
+    static_weights : dict[str, float], optional
+        静态基准的各资产目标权重，如 ``{"沪深300": 0.3, "国债": 0.4, ...}``。
+        不传则默认等权分配（1/N）。
 
     Returns
     -------
     dict
         {
             "dynamic_equity":   动态策略净值曲线 (pd.Series),
-            "static_equity":    静态 25% 均分净值曲线 (pd.Series),
+            "static_equity":    静态基准净值曲线 (pd.Series),
             "dynamic_metrics":  动态策略指标 (dict),
             "static_metrics":   静态策略指标 (dict),
             "comparison":       对比表 (pd.DataFrame),
         }
     """
+    assets = list(price_df.columns)
+
     # ---- 动态动量策略 ----
     dyn_strategy = bt.Strategy(
         name="Dynamic-Momentum",
@@ -473,18 +479,51 @@ def run_dynamic_permanent_portfolio(
         ],
     )
 
-    # ---- 静态均分基准 (1/N) ----
-    n_static = len(price_df.columns)
-    static_name = f"Static-1/{n_static}"
-    static_strategy = bt.Strategy(
-        name=static_name,
-        algos=[
-            bt.algos.RunMonthly(run_on_first_date=True),
-            bt.algos.SelectAll(),
-            bt.algos.WeighEqually(),
-            bt.algos.Rebalance(),
-        ],
-    )
+    # ---- 静态固定比例基准 ----
+    if static_weights is not None:
+        # 标准化到总和 1.0，只保留 price_df 中存在的列
+        sw = {a: static_weights.get(a, 0.0) for a in assets}
+        total = sum(sw.values())
+        if total > 0:
+            sw = {a: v / total for a, v in sw.items()}
+
+        static_name = "Static-Custom"
+        # 获取每月首个交易日作为调仓日
+        dates = price_df.index
+        monthly_first = []
+        seen = set()
+        for d in dates:
+            mk = (d.year, d.month)
+            if mk not in seen:
+                seen.add(mk)
+                monthly_first.append(d)
+        static_w_df = pd.DataFrame([sw] * len(monthly_first), index=monthly_first)
+
+        static_strategy = bt.Strategy(
+            name=static_name,
+            algos=[
+                bt.algos.RunMonthly(run_on_first_date=True),
+                bt.algos.SelectAll(),
+                bt.algos.WeighTarget(weights=static_w_df),
+                bt.algos.Rebalance(),
+            ],
+        )
+
+        static_label = "静态固定比例"
+    else:
+        # 默认等权
+        n = len(assets)
+        static_name = f"Static-1/{n}"
+        static_strategy = bt.Strategy(
+            name=static_name,
+            algos=[
+                bt.algos.RunMonthly(run_on_first_date=True),
+                bt.algos.SelectAll(),
+                bt.algos.WeighEqually(),
+                bt.algos.Rebalance(),
+            ],
+        )
+        static_label = f"静态均分 (1/{n})"
 
     # ---- 执行回测 ----
     bt_dyn = bt.Backtest(
@@ -512,7 +551,7 @@ def run_dynamic_permanent_portfolio(
 
     # ---- 构建对比表 ----
     comparison = pd.DataFrame({
-        "策略": ["动态动量", f"静态均分 (1/{n_static})"],
+        "策略": ["动态动量", static_label],
         "年化收益率": [dyn_metrics["annual_return"], static_metrics["annual_return"]],
         "最大回撤": [dyn_metrics["max_drawdown"], static_metrics["max_drawdown"]],
         "夏普比率": [dyn_metrics["sharpe_ratio"], static_metrics["sharpe_ratio"]],

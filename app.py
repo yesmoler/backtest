@@ -18,7 +18,6 @@ from data_fetcher import (
     fetch_fund_data,
     fetch_asset_data,
     fetch_permanent_portfolio_data,
-    DEFAULT_PORTFOLIO_ASSETS,
     list_cache,
 )
 from backtest_engine import (
@@ -41,17 +40,6 @@ st.set_page_config(
 
 # 隐藏 logging 输出到 Streamlit
 logging.getLogger().setLevel(logging.WARNING)
-
-# ═════════════════════════════════════════════════════════════════════════════
-# 资产元数据（标签、emoji）
-# ═════════════════════════════════════════════════════════════════════════════
-
-ASSET_META: dict[str, dict[str, str]] = {
-    "Stock": {"label": "股票 (Stock)", "emoji": "📈", "cn": "股票"},
-    "Bond":  {"label": "债券 (Bond)",  "emoji": "📋", "cn": "债券"},
-    "Gold":  {"label": "黄金 (Gold)",  "emoji": "🥇", "cn": "黄金"},
-    "Cash":  {"label": "现金 (Cash)",  "emoji": "💵", "cn": "现金"},
-}
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 缓存数据加载（避免重复请求 AKShare）
@@ -266,32 +254,82 @@ with st.sidebar:
     # 模式 B：永久投资组合
     # ═══════════════════════════════════════════════════════════════
     else:
-        # ── 资产类别选择 ──
-        all_asset_keys = list(DEFAULT_PORTFOLIO_ASSETS.keys())
-        selected_keys = st.multiselect(
-            "选择资产类别",
-            options=all_asset_keys,
-            default=all_asset_keys,
-            format_func=lambda k: f"{ASSET_META.get(k, {}).get('emoji', '•')} {ASSET_META.get(k, {}).get('label', k)}",
-            help="勾选要纳入投资组合的资产类别，至少选择一种",
-        )
+        # ── 初始化 session_state ──
+        if "pp_rows" not in st.session_state:
+            st.session_state.pp_rows = [
+                {"id": "s1", "name": "股票", "code": "510880", "weight": 25.0},
+                {"id": "b1", "name": "债券", "code": "511260", "weight": 25.0},
+                {"id": "g1", "name": "黄金", "code": "518880", "weight": 25.0},
+                {"id": "c1", "name": "现金", "code": "511880", "weight": 25.0},
+            ]
+            st.session_state._pp_next_id = 5
 
-        if not selected_keys:
-            st.warning("请至少选择一种资产类别")
-            selected_keys = all_asset_keys[:1]  # fallback
+        # ── 资产列表（可增删）──
+        st.caption("**组合资产配置**")
 
-        # ── ETF 代码自定义 ──
-        with st.expander("🔧 自定义 ETF 代码", expanded=False):
-            custom_codes: dict[str, str] = {}
-            for key in selected_keys:
-                default_code = DEFAULT_PORTFOLIO_ASSETS.get(key, "")
-                code = st.text_input(
-                    f"{ASSET_META.get(key, {}).get('label', key)} 代码",
-                    value=default_code,
-                    key=f"pp_code_{key}",
-                    help=f"默认: {default_code}",
+        # 表头
+        h1, h2, h3, h4 = st.columns([3, 2, 1.5, 0.8])
+        with h1:
+            st.caption("名称")
+        with h2:
+            st.caption("代码")
+        with h3:
+            st.caption("静态比例")
+        with h4:
+            st.caption("")
+
+        rows_to_delete = []
+        for row in st.session_state.pp_rows:
+            rid = row["id"]
+            c1, c2, c3, c4 = st.columns([3, 2, 1.5, 0.8])
+            with c1:
+                row["name"] = st.text_input(
+                    "名称", value=row["name"],
+                    key=f"ppn_{rid}",
+                    placeholder="如：沪深300",
+                    label_visibility="collapsed",
                 )
-                custom_codes[key] = code.strip() or default_code
+            with c2:
+                row["code"] = st.text_input(
+                    "代码", value=row["code"],
+                    key=f"ppc_{rid}",
+                    placeholder="如：510300",
+                    label_visibility="collapsed",
+                )
+            with c3:
+                row["weight"] = st.number_input(
+                    "比例%", min_value=0.0, max_value=100.0,
+                    value=float(row["weight"]), step=5.0,
+                    key=f"ppw_{rid}",
+                    label_visibility="collapsed",
+                )
+            with c4:
+                if len(st.session_state.pp_rows) > 1:
+                    if st.button("✕", key=f"ppd_{rid}", help="删除此行"):
+                        rows_to_delete.append(rid)
+
+        # 处理删除
+        if rows_to_delete:
+            st.session_state.pp_rows = [
+                r for r in st.session_state.pp_rows if r["id"] not in rows_to_delete
+            ]
+            st.rerun()
+
+        # 添加按钮
+        if st.button("＋ 添加资产", use_container_width=True):
+            new_id = f"a{st.session_state._pp_next_id}"
+            st.session_state._pp_next_id += 1
+            st.session_state.pp_rows.append({
+                "id": new_id, "name": "", "code": "", "weight": 0.0,
+            })
+            st.rerun()
+
+        # 合计验证
+        total_weight = sum(r["weight"] for r in st.session_state.pp_rows)
+        if abs(total_weight - 100.0) < 0.01:
+            st.success(f"合计: {total_weight:.0f}% ✅")
+        else:
+            st.warning(f"合计: {total_weight:.0f}% {'⚠️ 超过100%' if total_weight > 100 else '⚠️ 不足100%'}")
 
         st.markdown("---")
 
@@ -299,7 +337,7 @@ with st.sidebar:
         lookback = st.selectbox(
             "动量窗口（交易日）",
             options=[60, 120, 240],
-            index=1,  # 默认 120
+            index=1,
             help="过去 N 个交易日的收益率作为动量信号。\n\n"
                  "• **60 日** — 约 3 个月，对趋势变化反应更灵敏\n"
                  "• **120 日** — 约 6 个月，平衡灵敏度和稳定性\n"
@@ -354,13 +392,13 @@ with st.sidebar:
 
         # 策略说明
         st.markdown("---")
-        n_selected = len(selected_keys)
         st.caption(
             f"📌 **动态动量 ({lookback}日)：** 每月末计算各资产过去 "
             f"{lookback} 日收益率，正值等权、负值归零、全负则全仓现金"
-            + ("（无现金资产时等权持有）" if "Cash" not in selected_keys else "")
         )
-        st.caption(f"📌 **静态均分 (1/{n_selected})：** {n_selected} 类资产每月初各 {100/n_selected:.0f}% 等权再平衡（对照组）")
+        st.caption(
+            "📌 **静态固定比例：** 按左侧设定的比例每月初再平衡（对照组）"
+        )
 
     # ── 缓存信息（两种模式共用）──
     st.markdown("---")
@@ -568,12 +606,26 @@ if run_btn:
             st.error("起始日期必须早于结束日期")
             st.stop()
 
+        # ── 从 session_state 提取资产配置 ──────────────────────────────
+        pp_assets: dict[str, str] = {}
+        pp_static_weights: dict[str, float] = {}
+        for row in st.session_state.pp_rows:
+            name = row["name"].strip()
+            code = row["code"].strip()
+            if name and code:  # 跳过空行
+                pp_assets[name] = code
+                pp_static_weights[name] = row["weight"] / 100.0
+
+        if not pp_assets:
+            st.error("请至少配置一项有效资产（名称和代码均不能为空）")
+            st.stop()
+
         # ── 1. 加载永久投资组合数据 ────────────────────────────────────
-        with st.spinner(f"正在加载 {len(selected_keys)} 类资产数据..."):
+        with st.spinner(f"正在加载 {len(pp_assets)} 项资产数据..."):
             if force_refresh:
                 _load_permanent_portfolio.clear()
-            asset_keys_tuple = tuple(custom_codes.keys())
-            asset_codes_tuple = tuple(custom_codes.values())
+            asset_keys_tuple = tuple(pp_assets.keys())
+            asset_codes_tuple = tuple(pp_assets.values())
             portfolio = _load_permanent_portfolio(
                 start_str, end_str,
                 asset_keys=asset_keys_tuple,
@@ -587,7 +639,7 @@ if run_btn:
 
         asset_names = list(portfolio.columns)
         n_assets = len(asset_names)
-        static_label = f"静态均分 (1/{n_assets})"
+        static_label = "静态固定比例"
         st.success(
             f"成功加载 {len(asset_names)} 类资产 ({', '.join(asset_names)}) | "
             f"{portfolio.shape[0]} 个交易日 | "
@@ -605,6 +657,7 @@ if run_btn:
                     portfolio,
                     weights_df,
                     initial_capital=float(initial_capital),
+                    static_weights=pp_static_weights,
                 )
             except Exception as e:
                 st.error(f"回测执行失败: {e}")
@@ -726,30 +779,13 @@ if run_btn:
         # ═══════════════════════════════════════════════════════════════
         st.markdown("---")
         st.subheader("🎨 动态权重变化（堆叠面积图）")
+        st.caption("展示每个月各类资产的仓位占比如何随动量信号变化。")
 
-        # 动态生成图例说明
-        legend_parts = []
-        for a in asset_names:
-            meta = ASSET_META.get(a, {})
-            cn = meta.get("cn", a)
-            legend_parts.append(f"{cn} = {a}")
-        st.caption("展示每个月各类资产的仓位占比如何随动量信号变化。" + " · ".join(legend_parts))
-
-        # 重采样到月度以让图表更清晰（取每月第一个交易日的权重）
+        # 重采样到月度以让图表更清晰
         monthly_weights = weights_df.resample("MS").first().dropna()
 
-        # 动态重命名列为中文标签
-        rename_map = {}
-        for a in asset_names:
-            meta = ASSET_META.get(a, {})
-            rename_map[a] = f"{meta.get('cn', a)} ({a})"
-        weight_chart = monthly_weights.rename(columns=rename_map)
-
-        # 按资产名排序（保持一致性）
-        weight_chart = weight_chart[list(rename_map.values())]
-
         st.area_chart(
-            weight_chart,
+            monthly_weights,
             use_container_width=True,
             height=400,
         )
@@ -763,11 +799,10 @@ if run_btn:
             nonzero_pct[col] = pct
 
         stat_cols = st.columns(len(asset_names))
-        emoji_map = {"Stock": "📈", "Bond": "📋", "Gold": "🥇", "Cash": "💵"}
         for i, (asset, pct) in enumerate(nonzero_pct.items()):
             with stat_cols[i]:
                 st.metric(
-                    f"{emoji_map.get(asset, '•')} {asset}",
+                    f"• {asset}",
                     f"{pct:.1%}",
                     delta="持仓时间",
                     delta_color="off",
@@ -802,7 +837,7 @@ if run_btn:
                 )
 
             with tab3:
-                st.caption(f"{len(asset_names)} 类资产原始收盘价")
+                st.caption("各资产原始收盘价")
                 st.dataframe(
                     portfolio.head(100),
                     use_container_width=True,
@@ -870,8 +905,8 @@ else:
             st.markdown("""
             ### 👋 永久投资组合 — 动态动量策略
 
-            基于 **中国版 All-Weather Portfolio**，自由选择资产类别，
-            使用 **动量信号** 动态调仓，与 **静态均分** 对照。
+            自由定义资产组合（名称、代码、比例），使用 **动量信号** 动态调仓，
+            与 **静态固定比例** 对照。
 
             ---
 
@@ -883,20 +918,17 @@ else:
             3. 负收益资产 → 下月空仓（权重 = 0%）
             4. 全部负收益 → 全仓现金（无现金时等权持有）
 
-            **静态均分 (Static 1/N):**
-            - N 类资产每月初各 1/N 等权再平衡
+            **静态固定比例:**
+            - 按你设定的比例每月初再平衡（对照组）
 
             ---
 
-            #### 🎯 可选资产
-            | 类别 | ETF | 代码 |
-            |------|-----|------|
-            | 股票 | 红利 ETF | 510880 |
-            | 债券 | 十年国债 ETF | 511260 |
-            | 黄金 | 黄金 ETF | 518880 |
-            | 现金 | 银华日利 | 511880 |
-
-            > 可在侧边栏自由勾选，也可替换为其他 ETF 代码。
+            #### 🔧 自由配置
+            - 点击 **＋ 添加资产** 增加行
+            - 点击 **✕** 删除行
+            - 自定义 **名称**（任意中文/英文）
+            - 填入 **代码**（ETF/股票/基金均可，自动检测类型）
+            - 设定 **静态比例**（合计应为 100%）
 
             ---
 
