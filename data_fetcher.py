@@ -7,6 +7,7 @@
 import os
 import time
 import logging
+import tempfile
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Optional
@@ -27,7 +28,9 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # 常量
 # ---------------------------------------------------------------------------
-DATA_DIR = "data"
+DEFAULT_DATA_DIR = "data"
+DATA_DIR = os.getenv("AI_TRADING_DATA_DIR", DEFAULT_DATA_DIR)
+_RUNTIME_DATA_DIR: Optional[str] = None
 
 # 代理相关的环境变量名（大小写均覆盖）
 _PROXY_ENV_VARS = (
@@ -109,15 +112,44 @@ def _retry_call(fn, name: str, max_retries: int = _MAX_RETRIES):
 # ============================================================================
 
 def _ensure_data_dir() -> str:
-    """确保数据目录存在，返回其绝对路径。"""
-    os.makedirs(DATA_DIR, exist_ok=True)
-    return os.path.abspath(DATA_DIR)
+    """
+    确保缓存目录存在并可写，返回其绝对路径。
+
+    优先使用 AI_TRADING_DATA_DIR（默认 data/）。
+    若不可写，则自动降级到系统临时目录。
+    """
+    global _RUNTIME_DATA_DIR
+    if _RUNTIME_DATA_DIR:
+        return _RUNTIME_DATA_DIR
+
+    preferred_dir = DATA_DIR
+    fallback_dir = os.path.join(tempfile.gettempdir(), "ai_trading_data")
+
+    for candidate in (preferred_dir, fallback_dir):
+        try:
+            os.makedirs(candidate, exist_ok=True)
+            probe = os.path.join(candidate, ".write_probe")
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("ok")
+            os.remove(probe)
+            _RUNTIME_DATA_DIR = os.path.abspath(candidate)
+            if os.path.abspath(candidate) != os.path.abspath(preferred_dir):
+                logger.warning(
+                    "缓存目录 %s 不可写，已切换到临时目录 %s",
+                    preferred_dir,
+                    _RUNTIME_DATA_DIR,
+                )
+            return _RUNTIME_DATA_DIR
+        except Exception:
+            continue
+
+    raise RuntimeError("无法创建可写缓存目录，请检查文件系统权限")
 
 
 def _get_cache_path(code: str) -> str:
     """根据代码返回缓存文件路径。"""
-    _ensure_data_dir()
-    return os.path.join(DATA_DIR, f"{code}.csv")
+    data_dir = _ensure_data_dir()
+    return os.path.join(data_dir, f"{code}.csv")
 
 
 def _normalize_date(date_str: str) -> str:
@@ -530,6 +562,64 @@ def fetch_asset_data(
 
 
 # ============================================================================
+# 代码 → 名称查询（轻量级，用于 UI 自动填充）
+# ============================================================================
+
+def fetch_asset_name(code: str) -> str:
+    """
+    根据代码查询资产名称（ETF/基金/股票）。
+
+    优先使用东方财富基金 API（快速），股票用 AKShare 个股信息接口。
+
+    Parameters
+    ----------
+    code : str
+        6 位数字代码。
+
+    Returns
+    -------
+    str
+        资产名称，查询失败返回空字符串。
+    """
+    import json
+    import requests as _requests
+
+    code_type = _detect_code_type(code)
+
+    # ---- ETF / 基金：东方财富 fundgz API（快速、稳定）----
+    if code_type in ("etf", "fund"):
+        try:
+            with _bypass_proxy():
+                resp = _requests.get(
+                    f"http://fundgz.1234567.com.cn/js/{code}.js",
+                    timeout=5,
+                )
+            if resp.status_code == 200:
+                text = resp.text
+                # 去掉 JSONP 包装: jsonpgz({...});
+                json_str = text[text.index("{") : text.rindex("}") + 1]
+                data = json.loads(json_str)
+                name = data.get("name", "")
+                if name:
+                    return str(name)
+        except Exception:
+            pass  # 静默失败，返回空字符串
+
+    # ---- 股票：尝试 AKShare 个股信息 ----
+    if code_type == "stock":
+        try:
+            with _bypass_proxy():
+                info = ak.stock_individual_info_em(symbol=code)
+            row = info[info["item"] == "股票简称"]
+            if not row.empty:
+                return str(row.iloc[0]["value"])
+        except Exception:
+            pass
+
+    return ""
+
+
+# ============================================================================
 # 永久投资组合数据
 # ============================================================================
 
@@ -659,7 +749,7 @@ def clear_cache(code: Optional[str] = None) -> int:
     int
         删除的文件数。
     """
-    _ensure_data_dir()
+    data_dir = _ensure_data_dir()
     count = 0
 
     if code:
@@ -671,11 +761,11 @@ def clear_cache(code: Optional[str] = None) -> int:
         else:
             logger.info(f"缓存不存在: {path}")
     else:
-        for fname in os.listdir(DATA_DIR):
+        for fname in os.listdir(data_dir):
             if fname.endswith(".csv"):
-                os.remove(os.path.join(DATA_DIR, fname))
+                os.remove(os.path.join(data_dir, fname))
                 count += 1
-        logger.info(f"已清空 data 目录，共删除 {count} 个文件")
+        logger.info(f"已清空缓存目录 {data_dir}，共删除 {count} 个文件")
 
     return count
 
@@ -689,13 +779,13 @@ def list_cache() -> pd.DataFrame:
     pd.DataFrame
         列: code, rows, start_date, end_date, file_size_kb
     """
-    _ensure_data_dir()
+    data_dir = _ensure_data_dir()
     records = []
 
-    for fname in sorted(os.listdir(DATA_DIR)):
+    for fname in sorted(os.listdir(data_dir)):
         if not fname.endswith(".csv"):
             continue
-        path = os.path.join(DATA_DIR, fname)
+        path = os.path.join(data_dir, fname)
         code = fname[:-4]
         size_kb = os.path.getsize(path) / 1024
 

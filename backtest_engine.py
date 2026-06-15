@@ -10,19 +10,6 @@ import numpy as np
 import pandas as pd
 import bt
 
-import builtins
-
-
-def view(df):
-    """调试专用的偷懒神器：一键看 DataFrame"""
-    import dtale
-
-    dtale.show(df).open_browser()
-
-
-# 核心魔法：把它注入到 Python 的全局内置变量里
-builtins.view = view
-
 # ============================================================================
 # 数据预处理
 # ============================================================================

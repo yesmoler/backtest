@@ -1,27 +1,17 @@
-# === 核心依赖 ===
-pandas>=2.0.0
-akshare>=1.16.0
+# === 核心依赖（固定版本，云端部署更稳定） ===
+pandas==2.2.2
+numpy==1.26.4
+akshare==1.16.89
 
-# === 数据源相关（akshare 会自动安装，显式声明便于版本锁定）===
-requests>=2.31.0
-lxml>=5.0.0
-beautifulsoup4>=4.12.0
-html5lib>=1.1
-openpyxl>=3.1.0
-xlrd>=2.0.0
-tqdm>=4.66.0
+# === 数据源相关 ===
+requests==2.32.3
+lxml==5.2.2
+beautifulsoup4==4.12.3
+tqdm==4.66.4
 
 # === 回测框架 ===
-bt>=1.0.0
-
-# === 可选：加速与数据库 ===
-# pyarrow>=14.0.0          # Parquet 格式缓存（比 CSV 更快）
-# sqlalchemy>=2.0.0        # 如需写入 SQL 数据库
+bt==1.1.2
 
 # === Web 界面 ===
-streamlit>=1.58.0
-plotly>=6.8.0
-
-# === 开发与测试 ===
-# pytest>=8.0.0
-# jupyter>=1.0.0
+streamlit==1.36.0
+plotly==5.22.0
