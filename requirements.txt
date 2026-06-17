@@ -1,17 +1,19 @@
-# === 核心依赖（固定版本，云端部署更稳定） ===
-pandas==2.2.2
-numpy==1.26.4
-akshare==1.16.89
+# === 核心依赖（放宽版本，兼容 Streamlit Cloud 当前 Python） ===
+pandas>=2.2.0
+numpy>=1.26.0
+akshare>=1.16.0
 
 # === 数据源相关 ===
-requests==2.32.3
-lxml==5.2.2
-beautifulsoup4==4.12.3
-tqdm==4.66.4
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+tqdm>=4.66.0
+
+# 说明：不强行固定 lxml 版本，避免在云端触发源码编译失败。
+# 若某环境必须显式安装，可在本地/私有部署里单独指定。
 
 # === 回测框架 ===
-bt==1.1.2
+bt>=1.1.2
 
 # === Web 界面 ===
-streamlit==1.36.0
-plotly==5.22.0
+streamlit>=1.36.0
+plotly>=5.22.0
